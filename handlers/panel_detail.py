@@ -29,13 +29,14 @@ control that only confirms a fetch without delivering usable media.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 
 from imperal_sdk import ui
 
 from gemini_config import IMAGE_TOOL_FOR_MODEL, MODEL_IMAGE
-from handlers.image_loader import _failure_message, _load_image
+from handlers.image_loader import _IMAGE_DOWNLOAD_TIMEOUT_S, _failure_message, _load_image
 from handlers.media_link import mint_media_link
 from handlers.panel_html import copy_prompt_block, download_block
 
@@ -94,7 +95,16 @@ def detail_content(
     children: list[ui.UINode] = []
 
     if image_src:
-        children.append(ui.Image(src=image_src, alt=prompt[:120], width="100%"))
+        # A video's data: URI has mime_type video/*, and an <img> tag can
+        # never render that -- it just shows nothing, silently. This is why
+        # video "did not render in the panel": every generation, image or
+        # video, went through the same ui.Image call regardless of kind.
+        # ui.Video (a native HTML5 player) is used instead whenever this doc
+        # IS a video.
+        if kind == "video":
+            children.append(ui.Video(src=image_src, controls=True, width="100%"))
+        else:
+            children.append(ui.Image(src=image_src, alt=prompt[:120], width="100%"))
         if is_preview:
             # Say plainly that this is not the original. Showing a shrunk image
             # as though it were the result is the exact thing that made the
@@ -203,11 +213,23 @@ async def load_detail(ctx, doc) -> dict:
     """
     image_src, fail_reason = await _load_image(ctx, doc.data, doc.id)
 
-    raw_original: bytes | None = None
+    # _load_image already downloaded the original (bounded by
+    # _IMAGE_DOWNLOAD_TIMEOUT_S) whenever there was no cached preview to
+    # short-circuit it, and mirrors those bytes onto doc.data["_raw_bytes"].
+    # This used to download the SAME file a second time here, with no
+    # timeout of its own at all -- on a real multi-MB render that doubled
+    # the work every open and could hang indefinitely on a slow/stuck read,
+    # which is exactly what "waited several minutes, it never loaded" looks
+    # like. Only fall back to a fresh download when _load_image took the
+    # cached-preview path (no download happened at all, so there are no
+    # bytes to reuse) -- and bound that fallback too.
     storage_path = doc.data.get("storage_path")
-    if storage_path:
+    raw_original: bytes | None = doc.data.get("_raw_bytes")
+    if raw_original is None and storage_path:
         try:
-            raw_original = await ctx.storage.download(storage_path)
+            raw_original = await asyncio.wait_for(
+                ctx.storage.download(storage_path), timeout=_IMAGE_DOWNLOAD_TIMEOUT_S,
+            )
         except Exception as e:  # noqa: BLE001 — the view still works without it
             log.info("detail: original download failed for %r: %s", storage_path, e)
 

@@ -44,6 +44,7 @@ per-user auth that literally cannot exist on this path.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 
@@ -56,6 +57,13 @@ from handlers.media_link import verify_media_link
 log = logging.getLogger("gemini.media_webhook")
 
 _MAX_INLINE_BYTES = 60 * 1024 * 1024  # sanity ceiling, not the point being tested
+
+# Videos in particular can be several MB; a stuck/slow read on this path
+# must fail loudly with a retryable error page rather than hang the request
+# forever -- the same class of bug fixed in handlers/image_loader.py's own
+# _IMAGE_DOWNLOAD_TIMEOUT_S, applied here too since this route serves both
+# images and videos.
+_DOWNLOAD_TIMEOUT_S = 45.0
 
 
 def _html_page(mime_type: str, b64_data: str, title: str) -> str:
@@ -155,7 +163,16 @@ async def serve_media(ctx, headers, body, query_params):
         )
 
     try:
-        raw = await ctx.storage.download(storage_path)
+        raw = await asyncio.wait_for(
+            ctx.storage.download(storage_path), timeout=_DOWNLOAD_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        log.warning("media_webhook: download timed out for %r", storage_path)
+        return WebhookResponse(
+            status_code=504,
+            body=_error_page("Taking too long", "The stored file took too long to read. Try again in a moment."),
+            headers={"Content-Type": "text/html; charset=utf-8"},
+        )
     except Exception as e:  # noqa: BLE001
         log.error("media_webhook: download failed for %r: %s", storage_path, e)
         return WebhookResponse(

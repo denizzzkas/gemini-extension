@@ -141,6 +141,14 @@ async def _load_image(
        cached for next time.
     4. The original anyway. Unverified, but it is what the user got before,
        so a possibly-working payload beats a certain error.
+
+    The raw bytes downloaded here are mirrored onto ``doc_data["_raw_bytes"]``
+    (best effort, never required) so a caller that also wants the ORIGINAL
+    bytes -- e.g. handlers/panel_detail.py's download button -- can reuse
+    them instead of a second ``ctx.storage.download`` with no timeout of its
+    own. Downloading a multi-MB render twice, once bounded and once not, is
+    exactly the kind of thing that turns "a couple of seconds" into "several
+    minutes and never finishes".
     """
     cached = doc_data.get(PREVIEW_FIELD)
     if cached:
@@ -164,6 +172,8 @@ async def _load_image(
     except Exception as e:  # noqa: BLE001
         log.warning("panel: image download failed for %r: %s", storage_path, e)
         return "", FAIL_ERROR
+
+    doc_data["_raw_bytes"] = raw
 
     mime_type = doc_data.get("mime_type") or "image/png"
     encoded = base64.b64encode(raw).decode()

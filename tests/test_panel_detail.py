@@ -81,16 +81,17 @@ def _detail_tree(doc, detail, **overrides):
 
 
 async def _seed(ctx, *, raw: bytes, model: str = MODEL_IMAGE_FLASH,
-                 prompt: str = "a lighthouse in fog", reference_ids=None):
-    path = "gemini/image/detail-test.png"
-    await ctx.storage.upload(path, raw, content_type="image/png")
+                 prompt: str = "a lighthouse in fog", reference_ids=None,
+                 kind: str = "image", mime_type: str = "image/png",
+                 storage_path: str = "gemini/image/detail-test.png"):
+    await ctx.storage.upload(storage_path, raw, content_type=mime_type)
     doc = await ctx.store.create(GENERATION_LOG_COLLECTION, {
         "user_id": ctx.user.imperal_id,
-        "kind": "image",
+        "kind": kind,
         "prompt": prompt,
         "model": model,
-        "storage_path": path,
-        "mime_type": "image/png",
+        "storage_path": storage_path,
+        "mime_type": mime_type,
         "source": "generated",
         "reference_ids": list(reference_ids or []),
         "created_at": "2026-07-27T10:00:00Z",
@@ -246,6 +247,30 @@ async def test_download_is_still_offered_when_the_original_cannot_be_fetched():
     text_nodes = _of_type(tree, "Text")
     assert any("preview" in n["props"].get("content", "").lower() for n in text_nodes), \
         "the panel must plainly say a preview is shown when the original is unavailable"
+
+
+@pytest.mark.asyncio
+async def test_video_generation_renders_via_ui_video_not_ui_image():
+    """A video doc must render through ui.Video (a real <video> element).
+
+    Before this fix, detail_content() called ui.Image(src=...) for every
+    generation regardless of kind. An <img> tag can never play a
+    video/mp4 data: URI -- it just shows nothing, which is exactly what
+    "video does not render in the panel" looks like from the outside.
+    """
+    ctx = make_ctx()
+    doc = await _seed(
+        ctx, raw=b"\x00\x01\x02\x03fake-mp4-bytes-for-a-test" * 10,
+        kind="video", mime_type="video/mp4",
+        storage_path="gemini/video/detail-test.mp4",
+        prompt="a marble rolling down a track",
+    )
+
+    detail = await load_detail(ctx, doc)
+    tree = _detail_tree(doc, detail)
+
+    assert _of_type(tree, "Video"), "expected a ui.Video node for a video generation"
+    assert not _of_type(tree, "Image"), "a video must not be rendered through ui.Image"
 
 
 def test_every_mapped_tool_really_exists():
