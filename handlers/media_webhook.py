@@ -160,7 +160,8 @@ async def serve_media(ctx, headers, body, query_params):
             headers={"Content-Type": "text/html; charset=utf-8"},
         )
 
-    mirrored = await read_mirror(ctx, generation_id)
+    mirror_doc_id = doc.data.get("mirror_doc_id") or ""
+    mirrored = await read_mirror(ctx, mirror_doc_id) if mirror_doc_id else None
     if mirrored is None:
         # Either this generation predates the mirror (deployed before this
         # fix), or its original was too large to mirror (see
