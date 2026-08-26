@@ -56,6 +56,7 @@ from handlers.media import (
     _save_media,
 )
 from handlers.media_link import mint_media_link
+from handlers.media_mirror import mirror_original
 from return_models import GeneratedImageRecord
 
 log = logging.getLogger("gemini.image_core")
@@ -105,6 +106,14 @@ async def _generate_single(
         url=url, storage_path=storage_path, mime_type=mime_type,
         reference_ids=list(reference_generation_ids or []),
     )
+
+    # Mirror the original into ctx.store NOW, while the bytes are already in
+    # memory and ctx.storage is genuinely available (this IS a chat-function
+    # context) -- handlers/media_webhook.py's serve_media can then read it
+    # back without ever touching ctx.storage, which is not available inside
+    # a webhook handler at all (see handlers/media_mirror.py's docstring).
+    if generation_id:
+        await mirror_original(ctx, generation_id, image.data_b64, mime_type)
 
     # Build the panel preview NOW, while the bytes are already in memory:
     # otherwise whoever opens it first pays a storage download plus ~0.4-1.3s

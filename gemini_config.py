@@ -131,6 +131,25 @@ IMAGE_TOOL_FOR_MODEL: dict[str, str] = {
 # Store collections
 GENERATION_LOG_COLLECTION = "gm_generations"
 
+# A separate collection (not a field on the generation doc itself) so that
+# listing/paging history (handlers/panel_history.py's ctx.store.query) never
+# has to pull these heavy bytes along for the ride -- see that file's own
+# ~256 KB panel-reply ceiling this deliberately stays clear of.
+MEDIA_MIRROR_COLLECTION = "gm_media_mirror"
+
+# Ceiling (base64 chars) on what gets mirrored into ctx.store at generation
+# time for handlers/media_webhook.py to serve later -- see that module's
+# docstring for WHY it must read from here and never from ctx.storage.
+# ctx.store itself documents "no enforced cap" (docs.imperal.io), but its
+# HTTP client still carries a fixed 30s request timeout and nothing here
+# has ever verified how large a single store write the gateway will accept
+# in practice. 12,000,000 base64 chars (~9 MB raw) comfortably covers every
+# still image this extension generates (even 4K); a video over that size
+# just does not get a mirror, and the webhook says so honestly instead of
+# guessing -- the panel's own in-place download (handlers/panel_html.py,
+# which runs in a context where ctx.storage IS available) is unaffected.
+MAX_MIRROR_B64_CHARS = 12_000_000
+
 # TEST: signed webhook link to a generation's ORIGINAL file, served OUTSIDE
 # the panel RPC envelope (see handlers/media_link.py + handlers/media_webhook.py
 # for the full design). MEDIA_LINK_SIGNING_SECRET_NAME is an app-scoped secret

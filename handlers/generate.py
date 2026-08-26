@@ -29,6 +29,7 @@ from prompt_guide import video_prompt_guidance_text
 from return_models import GeneratedVideoRecord
 from handlers.media import _get_api_key, _log_generation, _save_media
 from handlers.media_link import mint_media_link
+from handlers.media_mirror import mirror_original
 
 log = logging.getLogger("gemini.generate")
 
@@ -107,6 +108,16 @@ async def fn_generate_video(ctx, params: GenerateVideoParams) -> ActionResult:
     mime_type = video.mime_type or "video/mp4"
     storage_path, url = await _save_media(ctx, "video", mime_type, video.data_b64)
     generation_id = await _log_generation(ctx, "video", params.prompt, MODEL_VIDEO, url=url, storage_path=storage_path, mime_type=mime_type)
+
+    # Mirror the original into ctx.store NOW, while the bytes are already in
+    # memory and ctx.storage is genuinely available (this IS a chat-function
+    # context) -- handlers/media_webhook.py's serve_media can then read it
+    # back without ever touching ctx.storage, which is not available inside
+    # a webhook handler at all (see handlers/media_mirror.py's docstring).
+    # Video is exactly the case most likely to exceed MAX_MIRROR_B64_CHARS;
+    # mirror_original() degrades to "no fast link" honestly when it does.
+    if generation_id:
+        await mirror_original(ctx, generation_id, video.data_b64, mime_type)
 
     # Same honest constraint as image generation (see core/preview and
     # handlers/image_core.py): a reply carrying media as base64 has a

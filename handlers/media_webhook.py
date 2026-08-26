@@ -6,6 +6,17 @@ envelope entirely -- while the panel itself only ever carries a small
 preview. The existing in-panel download (handlers/panel_html.download_block)
 is UNCHANGED and stays the primary mechanism; this is a second, opt-in path.
 
+Why this reads from a ctx.store MIRROR, never ctx.storage.download()
+------------------------------------------------------------------------
+``ctx.storage`` is documented as NOT available inside a ``@ext.webhook``
+handler at all (docs.imperal.io's own capability table for this decorator).
+This module used to call ``ctx.storage.download(storage_path)`` directly
+from here anyway -- structurally broken, not a timeout/race, which is why a
+timeout guard alone never fixed "some images/every video don't open". The
+real fix (handlers/media_mirror.py) writes the original's bytes into
+``ctx.store`` at GENERATION TIME, inside a real chat-function context where
+``ctx.storage`` genuinely works, and this handler reads only that mirror.
+
 Why HTML+base64, not a raw byte passthrough (settled by a real deploy, not
 a guess)
 ------------------------------------------------------------------------------
@@ -44,26 +55,21 @@ per-user auth that literally cannot exist on this path.
 """
 from __future__ import annotations
 
-import asyncio
-import base64
 import logging
 
 from imperal_sdk import WebhookResponse
 
 from app import ext
-from gemini_config import GENERATION_LOG_COLLECTION
+from gemini_config import GENERATION_LOG_COLLECTION, MAX_MIRROR_B64_CHARS
 from handlers.media_link import verify_media_link
+from handlers.media_mirror import read_mirror
 
 log = logging.getLogger("gemini.media_webhook")
 
-_MAX_INLINE_BYTES = 60 * 1024 * 1024  # sanity ceiling, not the point being tested
-
-# Videos in particular can be several MB; a stuck/slow read on this path
-# must fail loudly with a retryable error page rather than hang the request
-# forever -- the same class of bug fixed in handlers/image_loader.py's own
-# _IMAGE_DOWNLOAD_TIMEOUT_S, applied here too since this route serves both
-# images and videos.
-_DOWNLOAD_TIMEOUT_S = 45.0
+# Matches MAX_MIRROR_B64_CHARS: nothing bigger ever gets written to the
+# mirror in the first place, so this is a defensive re-check, not a
+# separate policy decision.
+_MAX_INLINE_B64_CHARS = MAX_MIRROR_B64_CHARS
 
 
 def _html_page(mime_type: str, b64_data: str, title: str) -> str:
@@ -100,11 +106,12 @@ def _error_page(title: str, message: str) -> str:
 async def serve_media(ctx, headers, body, query_params):
     """GET /v1/ext/gemini/webhook/media?id=<generation_id>&exp=<ts>&sig=<hmac>
 
-    Verifies the signature+expiry, downloads the ORIGINAL bytes straight
-    from storage (no preview, no shrink), and returns them embedded in a
-    real HTML page with its own ``Content-Type`` -- outside the panel RPC
-    envelope entirely. This is the part of the experiment that needs a real
-    deploy to confirm (see this module's own docstring).
+    Verifies the signature+expiry and returns the ORIGINAL bytes -- read from
+    the ctx.store MIRROR written at generation time (handlers/media_mirror.py),
+    never from ctx.storage.download(). ``ctx.storage`` is NOT available
+    inside a ``@ext.webhook`` handler at all (confirmed against
+    docs.imperal.io's own capability table for this decorator) -- calling it
+    here used to be silently, structurally broken, not merely slow.
     """
     generation_id = query_params.get("id", "")
     exp_raw = query_params.get("exp", "")
@@ -153,46 +160,38 @@ async def serve_media(ctx, headers, body, query_params):
             headers={"Content-Type": "text/html; charset=utf-8"},
         )
 
-    storage_path = doc.data.get("storage_path")
-    mime_type = doc.data.get("mime_type") or "application/octet-stream"
-    if not storage_path:
+    mirrored = await read_mirror(ctx, generation_id)
+    if mirrored is None:
+        # Either this generation predates the mirror (deployed before this
+        # fix), or its original was too large to mirror (see
+        # MAX_MIRROR_B64_CHARS -- mainly large videos), or the store write
+        # failed at generation time. Whatever the reason, ctx.storage is not
+        # reachable from here to fall back to -- the honest answer is to say
+        # so plainly and point back at the panel, where ctx.storage DOES
+        # work (handlers/panel_html.download_block).
         return WebhookResponse(
             status_code=404,
-            body=_error_page("No file", "This generation has no stored file."),
+            body=_error_page(
+                "No fast link for this file",
+                "This generation has no fast webhook copy (it may predate "
+                "this feature, or the original was too large to mirror). "
+                "Open it in the panel and use its download button instead.",
+            ),
             headers={"Content-Type": "text/html; charset=utf-8"},
         )
 
-    try:
-        raw = await asyncio.wait_for(
-            ctx.storage.download(storage_path), timeout=_DOWNLOAD_TIMEOUT_S,
-        )
-    except asyncio.TimeoutError:
-        log.warning("media_webhook: download timed out for %r", storage_path)
-        return WebhookResponse(
-            status_code=504,
-            body=_error_page("Taking too long", "The stored file took too long to read. Try again in a moment."),
-            headers={"Content-Type": "text/html; charset=utf-8"},
-        )
-    except Exception as e:  # noqa: BLE001
-        log.error("media_webhook: download failed for %r: %s", storage_path, e)
-        return WebhookResponse(
-            status_code=502,
-            body=_error_page("Read failed", "The stored file could not be read just now."),
-            headers={"Content-Type": "text/html; charset=utf-8"},
-        )
-
-    if len(raw) > _MAX_INLINE_BYTES:
+    b64_data, mime_type = mirrored
+    if len(b64_data) > _MAX_INLINE_B64_CHARS:
         return WebhookResponse(
             status_code=413,
-            body=_error_page("Too large", "This file is too large for this test page."),
+            body=_error_page("Too large", "This file is too large for this page."),
             headers={"Content-Type": "text/html; charset=utf-8"},
         )
 
-    b64_data = base64.b64encode(raw).decode()
     page = _html_page(mime_type, b64_data, doc.data.get("prompt") or "Gemini generation")
     log.info(
-        "media_webhook: served %r (%d bytes, %s) via webhook route",
-        generation_id, len(raw), mime_type,
+        "media_webhook: served %r (%d b64 chars, %s) from the ctx.store mirror",
+        generation_id, len(b64_data), mime_type,
     )
     return WebhookResponse(
         status_code=200,
