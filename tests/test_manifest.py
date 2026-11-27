@@ -174,3 +174,12 @@ def test_no_two_panels_claim_the_same_slot():
         "more than one panel registered on the same slot -- the host shows only "
         f"one, so the others are unreachable: {clashes}"
     )
+
+
+def test_extension_passes_sdk_validator():
+    """Extension object must pass official SDK validation with zero errors."""
+    import imperal_sdk.validator as val
+
+    rep = val.validate_extension(ext)
+    assert len(rep.errors) == 0, f"SDK validation errors: {rep.errors}"
+

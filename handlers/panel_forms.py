@@ -108,32 +108,42 @@ def _image_form(
                         placeholder="Describe the image you want...",
                         param_name="prompt", rows=3,
                     ),
-                    ui.Select(
-                        options=[
-                            {"value": size, "label": label}
-                            for size, label in IMAGE_SIZE_CHOICES.items()
+                    ui.Accordion(
+                        sections=[
+                            {
+                                "id": "advanced_options",
+                                "title": "Advanced options (size, ratio, count)",
+                                "children": [
+                                    ui.Select(
+                                        options=[
+                                            {"value": size, "label": label}
+                                            for size, label in IMAGE_SIZE_CHOICES.items()
+                                        ],
+                                        value=DEFAULT_IMAGE_SIZE,
+                                        param_name="image_size",
+                                    ),
+                                    ui.Select(
+                                        options=_aspect_options(IMAGE_ASPECT_RATIO_CHOICES),
+                                        value=DEFAULT_IMAGE_ASPECT_RATIO,
+                                        param_name="aspect_ratio",
+                                    ),
+                                    ui.Select(
+                                        options=[
+                                            {"value": str(n), "label": f"{n} image" + ("s" if n > 1 else "")}
+                                            for n in range(1, MAX_IMAGE_COUNT + 1)
+                                        ],
+                                        value="1",
+                                        param_name="count",
+                                    ),
+                                    ui.Text(
+                                        "⚠️ More than 1 image multiplies the cost -- each "
+                                        "extra image is a full separate generation billed to "
+                                        "your Gemini API key (e.g. 4 images ≈ 4x the cost of 1).",
+                                        variant="caption",
+                                    ),
+                                ],
+                            }
                         ],
-                        value=DEFAULT_IMAGE_SIZE,
-                        param_name="image_size",
-                    ),
-                    ui.Select(
-                        options=_aspect_options(IMAGE_ASPECT_RATIO_CHOICES),
-                        value=DEFAULT_IMAGE_ASPECT_RATIO,
-                        param_name="aspect_ratio",
-                    ),
-                    ui.Select(
-                        options=[
-                            {"value": str(n), "label": f"{n} image" + ("s" if n > 1 else "")}
-                            for n in range(1, MAX_IMAGE_COUNT + 1)
-                        ],
-                        value="1",
-                        param_name="count",
-                    ),
-                    ui.Text(
-                        "⚠️ More than 1 image multiplies the cost -- each "
-                        "extra image is a full separate generation billed to "
-                        "your Gemini API key (e.g. 4 images ≈ 4x the cost of 1).",
-                        variant="caption",
                     ),
                     *_reference_controls(selected_references or []),
                 ],

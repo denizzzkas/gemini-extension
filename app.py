@@ -76,14 +76,11 @@ if hasattr(ext, "secret"):
     # by the media-webhook experiment (handlers/media_webhook.py). This is
     # NOT a user-facing credential -- nobody pastes it anywhere. The
     # extension itself generates it once (get_or_create_signing_key) and
-    # writes it back, hence write_mode="extension" (ctx.secrets.set() from
-    # our own code) and scope="app" (one shared value, not per-user --
-    # mirrors gemini_api_key's OWN prior scope="app" era before I-KEY-PER-USER).
+    # writes it back (scope="app" writes are owner-only by default in SDK 6.12+).
     ext.secret(
         name="media_link_signing_key",
         description="Internal signing key for time-limited media download links (test feature). Not user-set.",
         required=False,
-        write_mode="extension",
         scope="app",
         max_bytes=128,
     )(lambda: None)
